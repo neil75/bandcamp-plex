@@ -23,6 +23,7 @@ from .review import (
     write_pending,
 )
 from .state import State
+from .webui import start_webui
 
 log = logging.getLogger("bandcamp-plex")
 
@@ -165,12 +166,19 @@ def sync_once(cfg: Config, state: State) -> int:
     if cfg.approval_mode and pending:
         review_dir = cfg.state_file.parent
         write_pending(pending, review_dir / "pending.json")
-        generate_review_html(pending, review_dir / "review.html")
-        log.info(
-            "%d item(s) awaiting approval. Review at: %s",
-            len(pending),
-            review_dir / "review.html",
-        )
+        if cfg.approval_port > 0:
+            log.info(
+                "%d item(s) awaiting approval at http://0.0.0.0:%d/",
+                len(pending),
+                cfg.approval_port,
+            )
+        else:
+            generate_review_html(pending, review_dir / "review.html")
+            log.info(
+                "%d item(s) awaiting approval. Review at: %s",
+                len(pending),
+                review_dir / "review.html",
+            )
 
     if added and cfg.plex_url:
         try:
@@ -209,6 +217,15 @@ def main() -> int:
         cfg.music_dir,
     )
 
+    webui_server = None
+    if cfg.approval_mode and cfg.approval_port > 0:
+        try:
+            webui_server = start_webui(cfg.state_file.parent, cfg.approval_port)
+        except Exception:
+            log.exception(
+                "Could not start approval web UI on port %d", cfg.approval_port
+            )
+
     while not stop.stop:
         try:
             added = sync_once(cfg, state)
@@ -225,6 +242,8 @@ def main() -> int:
             time.sleep(1)
 
     log.info("bandcamp-plex exiting")
+    if webui_server is not None:
+        webui_server.shutdown()
     return 0
 
 

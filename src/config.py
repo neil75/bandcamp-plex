@@ -24,6 +24,7 @@ class Config:
     check_interval: int
     dry_run: bool
     approval_mode: bool
+    approval_port: int
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -58,4 +59,5 @@ class Config:
             check_interval=int(os.environ.get("CHECK_INTERVAL", "3600")),
             dry_run=_bool(os.environ.get("DRY_RUN")),
             approval_mode=_bool(os.environ.get("APPROVAL_MODE")),
+            approval_port=int(os.environ.get("APPROVAL_PORT", "8484")),
         )
