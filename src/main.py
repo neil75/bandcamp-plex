@@ -144,6 +144,9 @@ def _process_decisions(
         log.info("Downloading approved: %s - %s", item.artist, item.title)
         if _download_item(cfg, state, bc, item, plex):
             added += 1
+        if cfg.download_limit > 0 and added >= cfg.download_limit:
+            log.info("Download limit (%d) reached; stopping", cfg.download_limit)
+            break
 
     clear_decisions(decisions_file)
     return added
@@ -183,6 +186,9 @@ def sync_once(cfg: Config, state: State) -> int:
         elif not cfg.dry_run:
             if _download_item(cfg, state, bc, item, plex):
                 added += 1
+            if cfg.download_limit > 0 and added >= cfg.download_limit:
+                log.info("Download limit (%d) reached; stopping", cfg.download_limit)
+                break
 
     if cfg.approval_mode and pending:
         review_dir = cfg.state_file.parent
