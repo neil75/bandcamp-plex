@@ -30,13 +30,22 @@ log = logging.getLogger("bandcamp-plex")
 
 def build_plex_library(cfg: Config) -> PlexLibrary:
     if cfg.plex_url:
-        try:
-            return load_from_plex_api(cfg.plex_url, cfg.plex_token, cfg.plex_library)
-        except Exception:
-            log.exception(
-                "Plex API query failed; falling back to filesystem scan of %s",
-                cfg.music_dir,
-            )
+        for attempt in range(1, 4):
+            try:
+                return load_from_plex_api(cfg.plex_url, cfg.plex_token, cfg.plex_library)
+            except Exception:
+                if attempt < 3:
+                    log.warning(
+                        "Plex API attempt %d/3 failed; retrying in %ds...",
+                        attempt,
+                        attempt * 10,
+                    )
+                    time.sleep(attempt * 10)
+                else:
+                    log.exception(
+                        "Plex API failed after 3 attempts; falling back to filesystem scan of %s",
+                        cfg.music_dir,
+                    )
     return load_from_filesystem(cfg.music_dir)
 
 
