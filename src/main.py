@@ -136,19 +136,28 @@ def _process_decisions(
 
     log.info("Processing %d approved download(s)...", len(to_download))
     added = 0
+    hit_limit = False
     for item in bc.iter_collection():
         if item.key not in to_download:
             continue
         if state.has(item.key):
+            to_download.discard(item.key)
             continue
         log.info("Downloading approved: %s - %s", item.artist, item.title)
         if _download_item(cfg, state, bc, item, plex):
             added += 1
+        to_download.discard(item.key)
         if cfg.download_limit > 0 and added >= cfg.download_limit:
-            log.info("Download limit (%d) reached; stopping", cfg.download_limit)
+            log.info("Download limit (%d) reached; %d remaining for next run",
+                     cfg.download_limit, len(to_download))
+            hit_limit = True
             break
 
-    clear_decisions(decisions_file)
+    if hit_limit and to_download:
+        import json
+        decisions_file.write_text(json.dumps({"download": list(to_download), "skip": []}))
+    else:
+        clear_decisions(decisions_file)
     return added
 
 
