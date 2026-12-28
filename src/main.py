@@ -234,6 +234,18 @@ def main() -> int:
             log.exception("Sync iteration failed")
 
         if cfg.check_interval <= 0:
+            if cfg.approval_mode and webui_server is not None:
+                decisions_file = cfg.state_file.parent / "decisions.json"
+                pending_file = cfg.state_file.parent / "pending.json"
+                if pending_file.exists() and not decisions_file.exists():
+                    log.info(
+                        "Waiting for decisions at http://0.0.0.0:%d/",
+                        cfg.approval_port,
+                    )
+                    while not stop.stop and not decisions_file.exists():
+                        time.sleep(1)
+                    if decisions_file.exists() and not stop.stop:
+                        continue
             break
 
         for _ in range(cfg.check_interval):
