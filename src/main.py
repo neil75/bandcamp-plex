@@ -84,7 +84,17 @@ def _find_missing(cfg: Config, state: State, bc: BandcampClient, plex: PlexLibra
         yield item
 
 
-def _download_item(cfg: Config, state: State, bc: BandcampClient, item) -> bool:
+def _download_item(
+    cfg: Config, state: State, bc: BandcampClient, item, plex: PlexLibrary,
+) -> bool:
+    item_type = getattr(item, "item_type", "album")
+    if not plex.verify_missing(item.artist, item.title, item_type):
+        log.info(
+            "Pre-download check: '%s - %s' found in Plex; skipping",
+            item.artist, item.title,
+        )
+        state.mark(item.key)
+        return False
     try:
         url = bc.resolve_download_url(item)
         downloaded = download_file(bc.session, url, cfg.download_dir)
@@ -104,7 +114,9 @@ def _download_item(cfg: Config, state: State, bc: BandcampClient, item) -> bool:
         return False
 
 
-def _process_decisions(cfg: Config, state: State, bc: BandcampClient) -> int:
+def _process_decisions(
+    cfg: Config, state: State, bc: BandcampClient, plex: PlexLibrary,
+) -> int:
     """Process a decisions.json file: download approved, mark skipped."""
     decisions_file = cfg.state_file.parent / "decisions.json"
     decisions = load_decisions(decisions_file)
@@ -130,7 +142,7 @@ def _process_decisions(cfg: Config, state: State, bc: BandcampClient) -> int:
         if state.has(item.key):
             continue
         log.info("Downloading approved: %s - %s", item.artist, item.title)
-        if _download_item(cfg, state, bc, item):
+        if _download_item(cfg, state, bc, item, plex):
             added += 1
 
     clear_decisions(decisions_file)
@@ -150,7 +162,7 @@ def sync_once(cfg: Config, state: State) -> int:
     added = 0
 
     if cfg.approval_mode:
-        added = _process_decisions(cfg, state, bc)
+        added = _process_decisions(cfg, state, bc, plex)
 
     pending = []
     for item in _find_missing(cfg, state, bc, plex):
@@ -169,7 +181,7 @@ def sync_once(cfg: Config, state: State) -> int:
                 item_type=item.item_type,
             ))
         elif not cfg.dry_run:
-            if _download_item(cfg, state, bc, item):
+            if _download_item(cfg, state, bc, item, plex):
                 added += 1
 
     if cfg.approval_mode and pending:

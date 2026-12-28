@@ -100,6 +100,7 @@ class PlexLibrary:
     _raw_artists: dict[str, str] = field(default_factory=dict)
     _fuzzy_artist_cache: dict[str, list[str]] = field(default_factory=dict)
     _has_track_data: bool = False
+    _plex_section: object = field(default=None, repr=False)
 
     def add(self, artist: str, title: str) -> None:
         a = normalize(artist)
@@ -243,6 +244,38 @@ class PlexLibrary:
     def has_artist(self, artist: str) -> bool:
         return normalize(artist) in self._artist_raw_albums
 
+    def verify_missing(self, artist: str, title: str, item_type: str) -> bool:
+        """Live-search Plex API to double-check an item is truly missing.
+        Returns True if confirmed missing, False if Plex search found it."""
+        if self._plex_section is None:
+            return True
+        try:
+            if item_type == "track":
+                results = self._plex_section.search(title, libtype="track")
+            else:
+                results = self._plex_section.search(title, libtype="album")
+            for r in results:
+                r_title = getattr(r, "title", "") or ""
+                if not _fuzzy_match(title, r_title):
+                    continue
+                if item_type == "track":
+                    r_artist = (
+                        getattr(r, "grandparentTitle", "")
+                        or getattr(r, "originalTitle", "")
+                        or ""
+                    )
+                else:
+                    r_artist = getattr(r, "parentTitle", "") or ""
+                if not artist or not r_artist or _fuzzy_match(artist, r_artist):
+                    log.info(
+                        "Plex search found '%s - %s' as '%s - %s'; skipping download",
+                        artist, title, r_artist, r_title,
+                    )
+                    return False
+        except Exception:
+            log.debug("Plex search failed for '%s - %s'; assuming missing", artist, title)
+        return True
+
 
 def _plex_session() -> "requests.Session":
     """Create a requests session that accepts Plex's self-signed certificate."""
@@ -261,6 +294,7 @@ def load_from_plex_api(url: str, token: str | None, library_name: str) -> PlexLi
     server = PlexServer(url, token or "", session=session)
     section = server.library.section(library_name)
     lib = PlexLibrary()
+    lib._plex_section = section
 
     log.info("Loading albums from Plex...")
     for album in section.searchAlbums():
