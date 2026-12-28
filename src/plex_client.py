@@ -244,10 +244,21 @@ class PlexLibrary:
         return normalize(artist) in self._artist_raw_albums
 
 
+def _plex_session() -> "requests.Session":
+    """Create a requests session that accepts Plex's self-signed certificate."""
+    import requests
+    s = requests.Session()
+    s.verify = False
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    return s
+
+
 def load_from_plex_api(url: str, token: str | None, library_name: str) -> PlexLibrary:
     from plexapi.server import PlexServer  # type: ignore
 
-    server = PlexServer(url, token or "")
+    session = _plex_session()
+    server = PlexServer(url, token or "", session=session)
     section = server.library.section(library_name)
     lib = PlexLibrary()
 
@@ -305,7 +316,8 @@ def load_from_filesystem(music_dir: Path) -> PlexLibrary:
 def refresh_plex_library(url: str, token: str | None, library_name: str) -> None:
     from plexapi.server import PlexServer  # type: ignore
 
-    server = PlexServer(url, token or "")
+    session = _plex_session()
+    server = PlexServer(url, token or "", session=session)
     section = server.library.section(library_name)
     section.update()
     log.info("Triggered Plex scan for library %r", library_name)
