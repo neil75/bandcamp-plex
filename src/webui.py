@@ -25,6 +25,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == "/decisions":
             self._accept_decisions()
+        elif self.path == "/reset":
+            self._reset_decisions()
         else:
             self.send_error(404)
 
@@ -77,6 +79,17 @@ class _Handler(BaseHTTPRequestHandler):
                 .replace("{{dl}}", str(dl))
                 .replace("{{ar}}", str(ar)))
         self._send_html(html)
+
+    def _reset_decisions(self) -> None:
+        decisions_file = self.state_dir / "decisions.json"
+        try:
+            decisions_file.unlink()
+        except FileNotFoundError:
+            pass
+        log.info("Decisions cleared via web UI")
+        self.send_response(302)
+        self.send_header("Location", "/")
+        self.end_headers()
 
     # ---- helpers -------------------------------------------------------------
 
@@ -155,6 +168,13 @@ p { color: var(--muted); margin-top: 1.5rem; }
 <div class="stat">{{dl}} item(s) approved for download</div>
 <div class="stat">{{ar}} item(s) archived (permanently ignored)</div>
 <p>Changes will be applied on the next sync cycle.</p>
+<p style="margin-top:1rem"><button onclick="resetDecisions()" style="background:var(--skip,#e74c3c);color:#fff;border:none;padding:0.5rem 1rem;border-radius:4px;cursor:pointer;font-size:0.9rem">Clear decisions and start over</button></p>
+<script>
+function resetDecisions() {
+  if (!confirm('Clear all saved decisions? You can re-review items on the next page.')) return;
+  fetch('/reset', {method:'POST'}).then(function(){ window.location='/'; });
+}
+</script>
 </body>
 </html>
 """
