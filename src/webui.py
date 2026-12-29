@@ -17,6 +17,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path in ("/", "/review"):
             self._serve_review()
+        elif self.path == "/items":
+            self._serve_items()
         elif self.path == "/status":
             self._serve_status()
         else:
@@ -37,14 +39,22 @@ class _Handler(BaseHTTPRequestHandler):
         if not pending_file.exists():
             self._send_html(_NO_PENDING_HTML)
             return
-        try:
-            items_json = pending_file.read_text()
-            json.loads(items_json)  # validate
-        except Exception:
+        if not pending_file.stat().st_size:
             self._send_html(_NO_PENDING_HTML)
             return
-        html = _REVIEW_TEMPLATE.replace("/* ITEMS_DATA */", items_json)
-        self._send_html(html)
+        self._send_html(_REVIEW_TEMPLATE)
+
+    def _serve_items(self) -> None:
+        pending_file = self.state_dir / "pending.json"
+        if not pending_file.exists():
+            data = b"[]"
+        else:
+            data = pending_file.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _serve_status(self) -> None:
         pending_file = self.state_dir / "pending.json"
@@ -279,12 +289,16 @@ h1 { margin-bottom: 0.5rem; font-size: 1.5rem; }
 <div class="toast" id="toast"></div>
 
 <script>
-var items = /* ITEMS_DATA */;
+var items = [];
 var container = document.getElementById('items');
 var counter = document.getElementById('counter');
 var search = document.getElementById('search');
 
-items.forEach(function(it) { it._state = ''; });
+fetch('/items').then(function(r){ return r.json(); }).then(function(data){
+  items = data;
+  items.forEach(function(it) { it._state = ''; });
+  render();
+}).catch(function(){ container.textContent = 'Failed to load items.'; });
 
 function render() {
   var filter = search.value.toLowerCase();
@@ -385,7 +399,6 @@ function saveDecisions() {
 }
 
 search.addEventListener('input', render);
-render();
 </script>
 </body>
 </html>
