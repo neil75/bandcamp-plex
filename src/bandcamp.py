@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
@@ -100,6 +101,8 @@ class BandcampClient:
         empty_streak = 0
         while token:
             page_num += 1
+            if page_num > 1:
+                time.sleep(1)
             payload = self._fetch_page(fan_id, token)
             items = list(_build_items_from_api(payload, purchase_infos))
             more = payload.get("more_available")
@@ -131,11 +134,19 @@ class BandcampClient:
         log.info("Collection enumeration complete: %d unique item(s)", len(seen))
 
     def _fetch_page(self, fan_id: int, token: str) -> dict:
-        resp = self.session.post(
-            COLLECTION_API,
-            json={"fan_id": fan_id, "older_than_token": token, "count": PAGE_SIZE},
-            timeout=30,
-        )
+        for attempt in range(1, 4):
+            resp = self.session.post(
+                COLLECTION_API,
+                json={"fan_id": fan_id, "older_than_token": token, "count": PAGE_SIZE},
+                timeout=30,
+            )
+            if resp.status_code == 429:
+                wait = attempt * 15
+                log.warning("Bandcamp rate limited (429); waiting %ds...", wait)
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            return resp.json()
         resp.raise_for_status()
         return resp.json()
 
