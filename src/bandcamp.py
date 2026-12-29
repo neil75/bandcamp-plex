@@ -202,23 +202,32 @@ class BandcampClient:
         """Return a direct download URL for ``item`` in the preferred format."""
         download_page_url = item.download_page_url
 
-        # If the stored download page URL fails, try to find one from the
-        # item's Bandcamp page (the album/track page has download info when
-        # the user has purchased it).
-        try:
-            return self._scrape_download_page(download_page_url, item)
-        except Exception as first_err:
-            if not item.item_url:
-                raise
-            log.debug(
-                "Primary download URL failed for %s - %s (%s); "
-                "trying item page fallback",
-                item.artist, item.title, first_err,
-            )
+        # Method 3 URLs (constructed with token as sig) always 404.
+        # Skip the HTTP round-trip and go straight to fallback.
+        is_constructed = "sig=" in download_page_url and "older_than_token" not in download_page_url
 
-        fallback_url = self._find_download_url_from_item_page(item)
-        if fallback_url:
-            return self._scrape_download_page(fallback_url, item)
+        if not is_constructed:
+            try:
+                return self._scrape_download_page(download_page_url, item)
+            except Exception as first_err:
+                if not item.item_url:
+                    raise
+                log.info(
+                    "Primary download URL failed for %s - %s (%s); "
+                    "trying fallback",
+                    item.artist, item.title, first_err,
+                )
+
+        if item.item_url:
+            fallback_url = self._find_download_url_from_item_page(item)
+            if fallback_url:
+                try:
+                    return self._scrape_download_page(fallback_url, item)
+                except Exception as scrape_err:
+                    log.warning(
+                        "Fallback download page also failed for %s - %s: %s",
+                        item.artist, item.title, scrape_err,
+                    )
 
         raise RuntimeError(
             f"Could not resolve download URL for {item.artist} - {item.title}"
@@ -271,18 +280,21 @@ class BandcampClient:
             resp = self.session.get(item.item_url, timeout=30, allow_redirects=True)
             resp.raise_for_status()
         except Exception:
-            log.debug("Could not load item page %s", item.item_url)
+            log.warning("Could not load item page %s", item.item_url)
             return None
 
-        blob = _extract_pagedata(resp.text)
+        html = resp.text
+
+        blob = _extract_pagedata(html)
         if blob:
             for key in ("free_download_page", "download_page_url", "download_url"):
                 url = blob.get(key)
                 if url:
-                    log.info("Found download URL via item page (%s)", key)
+                    log.info("Found download URL via pagedata (%s)", key)
                     return str(url)
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(html, "html.parser")
+
         tralbum_node = soup.find(attrs={"data-tralbum": True})
         if tralbum_node:
             try:
@@ -290,18 +302,62 @@ class BandcampClient:
                 for key in ("free_download_page", "download_page_url"):
                     url = tralbum.get(key)
                     if url:
-                        log.info("Found download URL via tralbum data (%s)", key)
+                        log.info("Found download URL via tralbum (%s)", key)
                         return str(url)
             except (json.JSONDecodeError, KeyError):
                 pass
 
         for a_tag in soup.find_all("a", href=True):
             href = a_tag["href"]
-            if "/download?" in href and "sitem_id" in href:
-                log.info("Found download URL via page link")
+            if "/download" in href and ("sitem_id" in href or "payment_id" in href):
+                log.info("Found download URL via page link: %s", href)
                 return str(href)
 
-        log.debug("No download link found on item page %s", item.item_url)
+        # Bandcamp purchased items often have a "buy" data blob or a
+        # "you own this" button that links to the collection download.
+        buy_node = soup.find(attrs={"data-buy": True})
+        if buy_node:
+            try:
+                buy_data = json.loads(buy_node["data-buy"])
+                for key in ("download_page_url", "download_url"):
+                    url = buy_data.get(key)
+                    if url:
+                        log.info("Found download URL via buy data (%s)", key)
+                        return str(url)
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+        # Try the fan collection API endpoint for this specific item.
+        dl_url = self._resolve_via_collection_download(item)
+        if dl_url:
+            return dl_url
+
+        log.warning(
+            "No download link found on item page %s - %s (%s)",
+            item.artist, item.title, item.item_url,
+        )
+        return None
+
+    def _resolve_via_collection_download(self, item: CollectionItem) -> str | None:
+        """Use Bandcamp's redownload endpoint to get a download page URL."""
+        type_char = _ITEM_TYPE_CHAR.get(item.item_type, "a")
+        url = (
+            f"https://bandcamp.com/api/mobile/25/tralbum_download?"
+            f"payment_id={item.sale_item_id}&sitem_id={item.sale_item_id}"
+            f"&id={item.item_id}&type={type_char}&encoding=json"
+        )
+        try:
+            resp = self.session.get(url, timeout=30)
+            if resp.status_code == 200:
+                data = resp.json()
+                dl_url = data.get("download_page_url") or data.get("url")
+                if dl_url:
+                    log.info("Found download URL via mobile API")
+                    return str(dl_url)
+            else:
+                log.debug("Mobile download API returned %d", resp.status_code)
+        except Exception:
+            log.debug("Mobile download API failed for %s", item.key)
         return None
 
 
