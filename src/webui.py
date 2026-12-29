@@ -316,9 +316,9 @@ function render() {
       '<span class="type-badge">' + esc(item.item_type) + '</span>' +
       '<div class="item-actions">' +
       '<button class="btn-sm' + (item._state === 'download' ? ' active-dl' : '') +
-      '" onclick="setState(' + i + ',\'download\')">Download</button>' +
+      '" onclick="setState(' + i + ',\\\'download\\\')">Download</button>' +
       '<button class="btn-sm' + (item._state === 'archive' ? ' active-ar' : '') +
-      '" onclick="setState(' + i + ',\'archive\')">Archive</button>' +
+      '" onclick="setState(' + i + ',\\\'archive\\\')">Archive</button>' +
       '</div>';
     container.appendChild(div);
   });
