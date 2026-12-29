@@ -69,11 +69,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(400, "Invalid JSON")
             return
         dl = len(decisions.get("download", []))
-        sk = len(decisions.get("skip", []))
+        ar = len(decisions.get("archive", []))
         decisions_file = self.state_dir / "decisions.json"
         decisions_file.write_text(json.dumps(decisions, indent=2))
-        log.info("Decisions saved via web UI: %d to download, %d to skip", dl, sk)
-        html = _SAVED_HTML.replace("{{dl}}", str(dl)).replace("{{sk}}", str(sk))
+        log.info("Decisions saved via web UI: %d to download, %d to archive", dl, ar)
+        html = (_SAVED_HTML
+                .replace("{{dl}}", str(dl))
+                .replace("{{ar}}", str(ar)))
         self._send_html(html)
 
     # ---- helpers -------------------------------------------------------------
@@ -151,7 +153,7 @@ p { color: var(--muted); margin-top: 1.5rem; }
 <body>
 <h1>Decisions Saved</h1>
 <div class="stat">{{dl}} item(s) approved for download</div>
-<div class="stat">{{sk}} item(s) will be permanently skipped</div>
+<div class="stat">{{ar}} item(s) archived (permanently ignored)</div>
 <p>Changes will be applied on the next sync cycle.</p>
 </body>
 </html>
@@ -167,14 +169,14 @@ _REVIEW_TEMPLATE = """\
 <style>
 :root {
   --bg: #fff; --fg: #1a1a1a; --card: #f5f5f5; --border: #ddd;
-  --accent: #1db954; --accent-hover: #1ed760; --skip: #e74c3c;
-  --muted: #666;
+  --accent: #1db954; --accent-hover: #1ed760; --archive: #e74c3c;
+  --archive-hover: #c0392b; --muted: #666;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1a1a1a; --fg: #eee; --card: #2a2a2a; --border: #444;
-    --accent: #1db954; --accent-hover: #1ed760; --skip: #e74c3c;
-    --muted: #999;
+    --accent: #1db954; --accent-hover: #1ed760; --archive: #e74c3c;
+    --archive-hover: #c0392b; --muted: #999;
   }
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -201,13 +203,14 @@ h1 { margin-bottom: 0.5rem; font-size: 1.5rem; }
 .save-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .counter { color: var(--muted); font-size: 0.85rem; margin-bottom: 0.5rem; }
 .item {
-  display: flex; align-items: center; gap: 0.75rem;
+  display: flex; align-items: center; gap: 0.5rem;
   padding: 0.75rem; margin-bottom: 0.5rem;
   background: var(--card); border-radius: 6px;
   border: 1px solid var(--border);
 }
-.item.skipped { opacity: 0.5; }
-.item label { flex: 1; cursor: pointer; display: flex; flex-direction: column; }
+.item.state-download { border-left: 3px solid var(--accent); }
+.item.state-archive { border-left: 3px solid var(--archive); opacity: 0.6; }
+.item-info { flex: 1; display: flex; flex-direction: column; }
 .item .artist { font-weight: 600; }
 .item .title { color: var(--muted); font-size: 0.9rem; }
 .item .type-badge {
@@ -215,7 +218,15 @@ h1 { margin-bottom: 0.5rem; font-size: 1.5rem; }
   border-radius: 3px; background: var(--border); color: var(--muted);
   align-self: flex-start; margin-top: 0.2rem;
 }
-input[type="checkbox"] { width: 1.2rem; height: 1.2rem; cursor: pointer; }
+.item-actions { display: flex; gap: 0.3rem; flex-shrink: 0; }
+.btn-sm {
+  padding: 0.3rem 0.6rem; border: 1px solid var(--border); border-radius: 4px;
+  cursor: pointer; font-size: 0.75rem; font-weight: 500;
+  background: var(--card); color: var(--muted);
+}
+.btn-sm:hover { background: var(--border); }
+.btn-sm.active-dl { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn-sm.active-ar { background: var(--archive); color: #fff; border-color: var(--archive); }
 .search { width: 100%; padding: 0.5rem; margin-bottom: 1rem;
   border: 1px solid var(--border); border-radius: 4px;
   background: var(--card); color: var(--fg); font-size: 0.9rem;
@@ -233,13 +244,14 @@ input[type="checkbox"] { width: 1.2rem; height: 1.2rem; cursor: pointer; }
 <h1>Bandcamp-Plex Review</h1>
 <p class="info">
   Items found on Bandcamp but not matched in Plex.
-  Check items to download, uncheck to skip permanently.
+  Mark items for <strong>Download</strong> or <strong>Archive</strong> (ignore permanently).
+  Unmarked items stay in the list for the next run.
 </p>
 <input type="text" class="search" id="search" placeholder="Filter by artist or title...">
 <div class="controls">
-  <button onclick="selectAll()">Select All</button>
-  <button onclick="selectNone()">Select None</button>
-  <button onclick="invertSelection()">Invert</button>
+  <button onclick="bulkSet('download')">All Download</button>
+  <button onclick="bulkSet('archive')">All Archive</button>
+  <button onclick="bulkSet('')">Clear All</button>
 </div>
 <div class="counter" id="counter"></div>
 <div id="items"></div>
@@ -247,47 +259,60 @@ input[type="checkbox"] { width: 1.2rem; height: 1.2rem; cursor: pointer; }
 <div class="toast" id="toast"></div>
 
 <script>
-const items = /* ITEMS_DATA */;
-const container = document.getElementById('items');
-const counter = document.getElementById('counter');
-const search = document.getElementById('search');
+var items = /* ITEMS_DATA */;
+var container = document.getElementById('items');
+var counter = document.getElementById('counter');
+var search = document.getElementById('search');
+
+items.forEach(function(it) { it._state = ''; });
 
 function render() {
-  const filter = search.value.toLowerCase();
+  var filter = search.value.toLowerCase();
   container.innerHTML = '';
-  items.forEach((item, i) => {
-    const text = (item.artist + ' ' + item.title).toLowerCase();
-    if (filter && !text.includes(filter)) return;
-    const div = document.createElement('div');
-    div.className = 'item' + (item._skip ? ' skipped' : '');
+  items.forEach(function(item, i) {
+    var text = (item.artist + ' ' + item.title).toLowerCase();
+    if (filter && text.indexOf(filter) === -1) return;
+    var div = document.createElement('div');
+    div.className = 'item' + (item._state ? ' state-' + item._state : '');
     div.innerHTML =
-      '<input type="checkbox" id="cb' + i + '" ' + (item._skip ? '' : 'checked') +
-      ' onchange="toggle(' + i + ', this.checked)">' +
-      '<label for="cb' + i + '">' +
+      '<div class="item-info">' +
       '<span class="artist">' + esc(item.artist) + '</span>' +
       '<span class="title">' + esc(item.title) + '</span>' +
-      '</label>' +
-      '<span class="type-badge">' + esc(item.item_type) + '</span>';
+      '</div>' +
+      '<span class="type-badge">' + esc(item.item_type) + '</span>' +
+      '<div class="item-actions">' +
+      '<button class="btn-sm' + (item._state === 'download' ? ' active-dl' : '') +
+      '" onclick="setState(' + i + ',\'download\')">Download</button>' +
+      '<button class="btn-sm' + (item._state === 'archive' ? ' active-ar' : '') +
+      '" onclick="setState(' + i + ',\'archive\')">Archive</button>' +
+      '</div>';
     container.appendChild(div);
   });
   updateCounter();
 }
 
-function toggle(i, checked) {
-  items[i]._skip = !checked;
-  var el = document.querySelector('#cb' + i).closest('.item');
-  el.className = 'item' + (items[i]._skip ? ' skipped' : '');
-  updateCounter();
+function setState(i, state) {
+  items[i]._state = (items[i]._state === state) ? '' : state;
+  render();
 }
 
-function selectAll() { items.forEach(function(it) { it._skip = false; }); render(); }
-function selectNone() { items.forEach(function(it) { it._skip = true; }); render(); }
-function invertSelection() { items.forEach(function(it) { it._skip = !it._skip; }); render(); }
+function bulkSet(state) {
+  var filter = search.value.toLowerCase();
+  items.forEach(function(it) {
+    var text = (it.artist + ' ' + it.title).toLowerCase();
+    if (!filter || text.indexOf(filter) !== -1) it._state = state;
+  });
+  render();
+}
 
 function updateCounter() {
-  var dl = items.filter(function(it) { return !it._skip; }).length;
-  var sk = items.filter(function(it) { return it._skip; }).length;
-  counter.textContent = dl + ' to download, ' + sk + ' to skip (' + items.length + ' total)';
+  var dl = 0, ar = 0, un = 0;
+  items.forEach(function(it) {
+    if (it._state === 'download') dl++;
+    else if (it._state === 'archive') ar++;
+    else un++;
+  });
+  counter.textContent = dl + ' download, ' + ar + ' archive, ' + un + ' undecided (' + items.length + ' total)';
 }
 
 function esc(s) {
@@ -307,11 +332,17 @@ function saveDecisions() {
   var btn = document.getElementById('saveBtn');
   btn.disabled = true;
   btn.textContent = 'Saving...';
-  var decisions = { download: [], skip: [] };
+  var decisions = { download: [], archive: [] };
   items.forEach(function(item) {
-    if (item._skip) decisions.skip.push(item.key);
-    else decisions.download.push(item.key);
+    if (item._state === 'download') decisions.download.push(item.key);
+    else if (item._state === 'archive') decisions.archive.push(item.key);
   });
+  if (decisions.download.length === 0 && decisions.archive.length === 0) {
+    btn.disabled = false;
+    btn.textContent = 'Save Decisions';
+    showToast('Nothing selected — mark items first');
+    return;
+  }
   fetch('/decisions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -319,7 +350,7 @@ function saveDecisions() {
   }).then(function(resp) {
     if (resp.ok) {
       showToast('Saved! ' + decisions.download.length + ' to download, ' +
-                decisions.skip.length + ' to skip. Changes apply next sync.');
+                decisions.archive.length + ' to archive. Changes apply next sync.');
       btn.textContent = 'Saved';
     } else {
       btn.disabled = false;
@@ -334,7 +365,6 @@ function saveDecisions() {
 }
 
 search.addEventListener('input', render);
-items.forEach(function(it) { it._skip = false; });
 render();
 </script>
 </body>

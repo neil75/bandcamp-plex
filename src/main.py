@@ -117,17 +117,17 @@ def _download_item(
 def _process_decisions(
     cfg: Config, state: State, bc: BandcampClient, plex: PlexLibrary,
 ) -> int:
-    """Process a decisions.json file: download approved, mark skipped."""
+    """Process a decisions.json file: download approved, archive ignored."""
     decisions_file = cfg.state_file.parent / "decisions.json"
     decisions = load_decisions(decisions_file)
     if decisions is None:
         return 0
 
-    for key in decisions.get("skip", []):
+    archived = decisions.get("archive", []) + decisions.get("skip", [])
+    for key in archived:
         state.mark(key)
-    skipped = len(decisions.get("skip", []))
-    if skipped:
-        log.info("Marked %d item(s) as skipped per user decision", skipped)
+    if archived:
+        log.info("Archived %d item(s) per user decision", len(archived))
 
     to_download = set(decisions.get("download", []))
     if not to_download:

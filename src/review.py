@@ -25,6 +25,7 @@ def load_decisions(decisions_file: Path) -> dict[str, list[str]] | None:
         data = json.loads(decisions_file.read_text())
         return {
             "download": data.get("download", []),
+            "archive": data.get("archive", []),
             "skip": data.get("skip", []),
         }
     except Exception:
