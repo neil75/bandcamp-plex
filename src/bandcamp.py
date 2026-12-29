@@ -47,6 +47,7 @@ class CollectionItem:
     artist: str
     title: str
     download_page_url: str
+    item_url: str = ""
 
     @property
     def key(self) -> str:
@@ -188,9 +189,33 @@ class BandcampClient:
 
     def resolve_download_url(self, item: CollectionItem) -> str:
         """Return a direct download URL for ``item`` in the preferred format."""
-        resp = self.session.get(
-            item.download_page_url, timeout=30, allow_redirects=True
+        download_page_url = item.download_page_url
+
+        # If the stored download page URL fails, try to find one from the
+        # item's Bandcamp page (the album/track page has download info when
+        # the user has purchased it).
+        try:
+            return self._scrape_download_page(download_page_url, item)
+        except Exception as first_err:
+            if not item.item_url:
+                raise
+            log.debug(
+                "Primary download URL failed for %s - %s (%s); "
+                "trying item page fallback",
+                item.artist, item.title, first_err,
+            )
+
+        fallback_url = self._find_download_url_from_item_page(item)
+        if fallback_url:
+            return self._scrape_download_page(fallback_url, item)
+
+        raise RuntimeError(
+            f"Could not resolve download URL for {item.artist} - {item.title}"
         )
+
+    def _scrape_download_page(self, url: str, item: CollectionItem) -> str:
+        """Visit a download page URL and extract the format-specific link."""
+        resp = self.session.get(url, timeout=30, allow_redirects=True)
         resp.raise_for_status()
         blob = _extract_pagedata(resp.text)
         if blob is None:
@@ -228,6 +253,45 @@ class BandcampClient:
                 f"(available: {available})"
             )
         return fmt["url"]
+
+    def _find_download_url_from_item_page(self, item: CollectionItem) -> str | None:
+        """Visit the item's Bandcamp page and look for a download link."""
+        try:
+            resp = self.session.get(item.item_url, timeout=30, allow_redirects=True)
+            resp.raise_for_status()
+        except Exception:
+            log.debug("Could not load item page %s", item.item_url)
+            return None
+
+        blob = _extract_pagedata(resp.text)
+        if blob:
+            for key in ("free_download_page", "download_page_url", "download_url"):
+                url = blob.get(key)
+                if url:
+                    log.info("Found download URL via item page (%s)", key)
+                    return str(url)
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        tralbum_node = soup.find(attrs={"data-tralbum": True})
+        if tralbum_node:
+            try:
+                tralbum = json.loads(tralbum_node["data-tralbum"])
+                for key in ("free_download_page", "download_page_url"):
+                    url = tralbum.get(key)
+                    if url:
+                        log.info("Found download URL via tralbum data (%s)", key)
+                        return str(url)
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+        for a_tag in soup.find_all("a", href=True):
+            href = a_tag["href"]
+            if "/download?" in href and "sitem_id" in href:
+                log.info("Found download URL via page link")
+                return str(href)
+
+        log.debug("No download link found on item page %s", item.item_url)
+        return None
 
 
 # ---------------------------------------------------------------------- helpers
@@ -311,6 +375,7 @@ def _build_item(
         artist=(raw.get("band_name") or "").strip(),
         title=(raw.get("item_title") or "").strip(),
         download_page_url=download_url,
+        item_url=(raw.get("item_url") or "").strip(),
     )
 
 
