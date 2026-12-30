@@ -35,13 +35,16 @@ if node and node.get("data-blob"):
     blob = json.loads(node["data-blob"])
     print("\n=== pagedata keys ===")
     print(sorted(blob.keys()))
-    for k in ("free_download_page", "download_page_url", "download_url",
-              "download_perm", "is_purchased", "has_digital_download",
-              "current_fan", "fan_data", "download_data"):
+    for k in ("free_download_page", "freeDownloadPage", "download_page_url",
+              "download_url", "download_perm", "is_purchased",
+              "has_digital_download", "current_fan", "fan_data",
+              "fan_tralbum_data", "download_data", "identities"):
         if k in blob:
             val = blob[k]
-            if isinstance(val, dict) and len(str(val)) > 500:
-                print(f"  {k}: <dict with {len(val)} keys: {sorted(val.keys())[:10]}>")
+            if isinstance(val, dict) and len(str(val)) > 2000:
+                print(f"  {k}: <dict with {len(val)} keys: {sorted(val.keys())[:20]}>")
+            elif isinstance(val, dict):
+                print(f"  {k}: {json.dumps(val, indent=2)}")
             else:
                 print(f"  {k}: {val}")
 else:
@@ -53,11 +56,18 @@ if tralbum_node:
     tralbum = json.loads(tralbum_node["data-tralbum"])
     print("\n=== tralbum keys ===")
     print(sorted(tralbum.keys()))
-    for k in ("free_download_page", "download_page_url", "id", "item_type",
-              "is_purchased", "has_digital_download", "is_preorder",
-              "tralbum_subscriber_only"):
+    for k in ("free_download_page", "freeDownloadPage", "download_page_url",
+              "id", "item_type", "is_purchased", "has_digital_download",
+              "is_preorder", "tralbum_subscriber_only", "items_purchased",
+              "current"):
         if k in tralbum:
-            print(f"  {k}: {tralbum[k]}")
+            val = tralbum[k]
+            if isinstance(val, dict) and len(str(val)) > 2000:
+                print(f"  {k}: <dict with {len(val)} keys: {sorted(val.keys())[:20]}>")
+            elif isinstance(val, dict):
+                print(f"  {k}: {json.dumps(val, indent=2)}")
+            else:
+                print(f"  {k}: {val}")
 else:
     print("\nNo tralbum data found")
 
