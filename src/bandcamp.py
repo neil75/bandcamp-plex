@@ -66,6 +66,8 @@ class BandcampClient:
         self.username = username
         self.preferred_format = preferred_format
         self.session = requests.Session()
+        self._redownload_urls: dict[str, str] = {}
+        self._fan_id: int | None = None
         self.session.headers.update(
             {
                 "User-Agent": (
@@ -104,6 +106,9 @@ class BandcampClient:
             if page_num > 1:
                 time.sleep(1)
             payload = self._fetch_page(fan_id, token)
+            api_rdl = payload.get("redownload_urls") or {}
+            if api_rdl:
+                self._redownload_urls.update(api_rdl)
             items = list(_build_items_from_api(payload, purchase_infos))
             more = payload.get("more_available")
             if page_num <= 3 or page_num % 10 == 0:
@@ -194,30 +199,53 @@ class BandcampClient:
                 "%s item(s) via API",
                 item_count,
             )
+        self._redownload_urls.update(redownload_urls)
+        self._fan_id = int(fan_id)
         return int(fan_id), purchase_infos, items, last_token
 
     # -------------------------------------------------------------------- downloads
 
     def resolve_download_url(self, item: CollectionItem) -> str:
         """Return a direct download URL for ``item`` in the preferred format."""
+
+        # First, check our cached redownload_urls map (populated from
+        # the authenticated collection page).
+        lookup_key = f"{item.sale_item_type}{item.sale_item_id}"
+        cached_url = self._redownload_urls.get(lookup_key)
+        if cached_url:
+            log.info(
+                "Using cached redownload URL for %s - %s",
+                item.artist, item.title,
+            )
+            try:
+                return self._scrape_download_page(cached_url, item)
+            except Exception as err:
+                log.warning("Cached redownload URL failed: %s", err)
+
+        # If not cached, try fetching the download URL from the collection
+        # summary API (single-item lookup).
+        fetched_url = self._fetch_redownload_url(item)
+        if fetched_url:
+            try:
+                return self._scrape_download_page(fetched_url, item)
+            except Exception as err:
+                log.warning("Fetched redownload URL failed: %s", err)
+
+        # Try the item's stored download page URL (skip Method 3 constructed
+        # URLs which use the pagination token as sig — always 404).
         download_page_url = item.download_page_url
-
-        # Method 3 URLs (constructed with token as sig) always 404.
-        # Skip the HTTP round-trip and go straight to fallback.
-        is_constructed = "sig=" in download_page_url and "older_than_token" not in download_page_url
-
-        if not is_constructed:
+        is_method3 = ("sig=" in download_page_url
+                      and "from=" not in download_page_url)
+        if not is_method3:
             try:
                 return self._scrape_download_page(download_page_url, item)
             except Exception as first_err:
-                if not item.item_url:
-                    raise
                 log.info(
-                    "Primary download URL failed for %s - %s (%s); "
-                    "trying fallback",
+                    "Stored download URL failed for %s - %s (%s)",
                     item.artist, item.title, first_err,
                 )
 
+        # Last resort: visit the item's Bandcamp page (artist subdomain).
         if item.item_url:
             fallback_url = self._find_download_url_from_item_page(item)
             if fallback_url:
@@ -225,13 +253,46 @@ class BandcampClient:
                     return self._scrape_download_page(fallback_url, item)
                 except Exception as scrape_err:
                     log.warning(
-                        "Fallback download page also failed for %s - %s: %s",
+                        "Item page fallback also failed for %s - %s: %s",
                         item.artist, item.title, scrape_err,
                     )
 
         raise RuntimeError(
             f"Could not resolve download URL for {item.artist} - {item.title}"
         )
+
+    def _fetch_redownload_url(self, item: CollectionItem) -> str | None:
+        """Ask the collection summary API for this item's download URL."""
+        if not self._fan_id:
+            return None
+        try:
+            resp = self.session.post(
+                "https://bandcamp.com/api/fancollection/1/collection_items",
+                json={
+                    "fan_id": self._fan_id,
+                    "older_than_token": "9999999999::a::",
+                    "count": 1,
+                    "redownload_urls": {
+                        f"{item.sale_item_type}{item.sale_item_id}": 1,
+                    },
+                },
+                timeout=30,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                rdl = data.get("redownload_urls") or {}
+                lookup_key = f"{item.sale_item_type}{item.sale_item_id}"
+                url = rdl.get(lookup_key)
+                if url:
+                    log.info("Fetched redownload URL for %s - %s via API",
+                             item.artist, item.title)
+                    self._redownload_urls[lookup_key] = url
+                    return str(url)
+                log.debug("API returned no redownload URL for %s", lookup_key)
+        except Exception:
+            log.debug("Failed to fetch redownload URL for %s - %s",
+                      item.artist, item.title)
+        return None
 
     def _scrape_download_page(self, url: str, item: CollectionItem) -> str:
         """Visit a download page URL and extract the format-specific link."""
