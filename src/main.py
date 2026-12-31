@@ -1,10 +1,12 @@
 """Sync loop entry point."""
 from __future__ import annotations
 
+import json
 import logging
 import signal
 import sys
 import time
+from datetime import datetime, timezone
 
 from .bandcamp import BandcampClient
 from .config import Config
@@ -262,12 +264,28 @@ def main() -> int:
                 "Could not start approval web UI on port %d", cfg.approval_port
             )
 
+    status_file = cfg.state_file.parent / "sync_status.json"
+
+    def _write_status(added: int = 0, error: str | None = None) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        status: dict = {"last_run": now, "downloaded": added}
+        if error:
+            status["error"] = error
+        if cfg.check_interval > 0:
+            status["check_interval"] = cfg.check_interval
+        try:
+            status_file.write_text(json.dumps(status))
+        except Exception:
+            pass
+
     while not stop.stop:
         try:
             added = sync_once(cfg, state)
             log.info("Sync finished; %d new album(s) downloaded", added)
+            _write_status(added)
         except Exception:
             log.exception("Sync iteration failed")
+            _write_status(error="Sync failed — check logs")
 
         if cfg.check_interval <= 0:
             if cfg.approval_mode and webui_server is not None:

@@ -57,20 +57,95 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _serve_status(self) -> None:
+        from datetime import datetime, timezone
         pending_file = self.state_dir / "pending.json"
         decisions_file = self.state_dir / "decisions.json"
+        status_file = self.state_dir / "sync_status.json"
+
         pending = 0
         if pending_file.exists():
             try:
                 pending = len(json.loads(pending_file.read_text()))
             except Exception:
                 pass
+
         has_decisions = decisions_file.exists()
-        data = {"pending": pending, "decisions_waiting": has_decisions}
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        dec_dl = dec_ar = 0
+        if has_decisions:
+            try:
+                dec = json.loads(decisions_file.read_text())
+                dec_dl = len(dec.get("download", []))
+                dec_ar = len(dec.get("archive", []))
+            except Exception:
+                pass
+
+        last_run = None
+        downloaded = 0
+        interval = 0
+        error = None
+        if status_file.exists():
+            try:
+                st = json.loads(status_file.read_text())
+                last_run = st.get("last_run")
+                downloaded = st.get("downloaded", 0)
+                interval = st.get("check_interval", 0)
+                error = st.get("error")
+            except Exception:
+                pass
+
+        last_run_display = "Never"
+        next_run_display = "N/A"
+        if last_run:
+            try:
+                lr = datetime.fromisoformat(last_run)
+                last_run_display = lr.strftime("%Y-%m-%d %H:%M:%S UTC")
+                if interval > 0:
+                    from datetime import timedelta
+                    nr = lr + timedelta(seconds=interval)
+                    next_run_display = nr.strftime("%Y-%m-%d %H:%M:%S UTC")
+                    now = datetime.now(timezone.utc)
+                    if nr > now:
+                        diff = int((nr - now).total_seconds())
+                        mins, secs = divmod(diff, 60)
+                        hrs, mins = divmod(mins, 60)
+                        if hrs:
+                            next_run_display += f" (in {hrs}h {mins}m)"
+                        else:
+                            next_run_display += f" (in {mins}m)"
+                    else:
+                        next_run_display += " (imminent)"
+                elif interval == 0:
+                    next_run_display = "Manual / on decisions"
+            except Exception:
+                pass
+
+        if self.headers.get("Accept", "").startswith("application/json"):
+            data = {"pending": pending, "decisions_waiting": has_decisions,
+                    "last_run": last_run, "downloaded": downloaded}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+            return
+
+        interval_display = "Single run" if interval <= 0 else _fmt_interval(interval)
+        error_html = ""
+        if error:
+            error_html = f'<div class="stat error">{_esc(error)}</div>'
+
+        html = _STATUS_HTML.replace("{{last_run}}", _esc(last_run_display))
+        html = html.replace("{{next_run}}", _esc(next_run_display))
+        html = html.replace("{{downloaded}}", str(downloaded))
+        html = html.replace("{{pending}}", str(pending))
+        html = html.replace("{{interval}}", _esc(interval_display))
+        html = html.replace("{{error}}", error_html)
+        if has_decisions:
+            dec_html = (f'<div class="stat">{dec_dl} queued for download, '
+                        f'{dec_ar} to archive</div>')
+        else:
+            dec_html = '<div class="stat" style="color:var(--muted)">No decisions queued</div>'
+        html = html.replace("{{decisions}}", dec_html)
+        self._send_html(html)
 
     def _accept_decisions(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
@@ -115,6 +190,23 @@ class _Handler(BaseHTTPRequestHandler):
         log.debug("WebUI: " + fmt, *args)
 
 
+def _esc(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _fmt_interval(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}s"
+    mins = seconds // 60
+    if mins < 60:
+        return f"{mins}m"
+    hrs = mins // 60
+    remaining = mins % 60
+    if remaining:
+        return f"{hrs}h {remaining}m"
+    return f"{hrs}h"
+
+
 def start_webui(state_dir: Path, port: int) -> HTTPServer:
     _Handler.state_dir = state_dir
     server = HTTPServer(("0.0.0.0", port), _Handler)
@@ -148,6 +240,7 @@ p { color: var(--muted); }
 </head>
 <body>
 <h1>Bandcamp-Plex</h1>
+<p style="margin-bottom:1rem"><a href="/status" style="color:#1db954">View Status</a></p>
 <p>No items pending review.</p>
 <p>The next sync will check for missing items and populate this page.</p>
 </body>
@@ -272,6 +365,7 @@ h1 { margin-bottom: 0.5rem; font-size: 1.5rem; }
 </head>
 <body>
 <h1>Bandcamp-Plex Review</h1>
+<nav style="margin-bottom:1rem"><a href="/status" style="color:var(--accent);text-decoration:none">View Status</a></nav>
 <p class="info">
   Items found on Bandcamp but not matched in Plex.
   Mark items for <strong>Download</strong> or <strong>Archive</strong> (ignore permanently).
@@ -400,6 +494,69 @@ function saveDecisions() {
 
 search.addEventListener('input', render);
 </script>
+</body>
+</html>
+"""
+
+_STATUS_HTML = """\
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bandcamp-Plex Status</title>
+<style>
+:root { --bg: #fff; --fg: #1a1a1a; --accent: #1db954; --muted: #666;
+        --card: #f5f5f5; --border: #ddd; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1a1a1a; --fg: #eee; --accent: #1db954; --muted: #999;
+          --card: #2a2a2a; --border: #444; }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background: var(--bg); color: var(--fg); padding: 2rem; }
+.container { max-width: 600px; margin: 0 auto; }
+h1 { color: var(--accent); margin-bottom: 1.5rem; }
+.card { background: var(--card); border: 1px solid var(--border);
+        border-radius: 8px; padding: 1.5rem; margin-bottom: 1rem; }
+.card h2 { font-size: 1rem; color: var(--muted); text-transform: uppercase;
+            letter-spacing: 0.05em; margin-bottom: 0.75rem; }
+.stat { font-size: 1.1rem; margin: 0.4rem 0; }
+.stat .label { color: var(--muted); }
+.error { color: #e74c3c; }
+nav { margin-bottom: 1.5rem; }
+nav a { color: var(--accent); text-decoration: none; margin-right: 1rem; }
+nav a:hover { text-decoration: underline; }
+.refresh { color: var(--muted); font-size: 0.85rem; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Bandcamp-Plex</h1>
+<nav><a href="/">Review</a> <a href="/status">Status</a></nav>
+
+<div class="card">
+<h2>Sync Schedule</h2>
+<div class="stat"><span class="label">Last run:</span> {{last_run}}</div>
+<div class="stat"><span class="label">Next run:</span> {{next_run}}</div>
+<div class="stat"><span class="label">Interval:</span> {{interval}}</div>
+</div>
+
+<div class="card">
+<h2>Last Run Results</h2>
+<div class="stat"><span class="label">Downloaded:</span> {{downloaded}} item(s)</div>
+<div class="stat"><span class="label">Pending review:</span> {{pending}} item(s)</div>
+{{error}}
+</div>
+
+<div class="card">
+<h2>Queued Decisions</h2>
+{{decisions}}
+</div>
+
+<p class="refresh">Page auto-refreshes every 60 seconds.</p>
+</div>
+<script>setTimeout(function(){ location.reload(); }, 60000);</script>
 </body>
 </html>
 """
