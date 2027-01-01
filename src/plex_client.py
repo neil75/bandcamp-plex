@@ -28,14 +28,27 @@ STOP_WORDS = frozenset({
 })
 
 
+PAREN_EDITION = re.compile(
+    r"[\[\(]\s*("
+    r"deluxe\s*edition|deluxe|special\s*edition|expanded\s*edition|"
+    r"remastered\s*edition|remastered|remaster|anniversary\s*edition|"
+    r"collector.?s?\s*edition|bonus\s*tracks?\s*edition|bonus\s*edition|"
+    r"limited\s*edition|standard\s*edition|"
+    r"bonus\s*tracks?|digital\s*only|digital\s*edition|"
+    r"complete\s*edition|original\s*mix"
+    r")\s*[\]\)]",
+    re.IGNORECASE,
+)
+
+
 def normalize(text: str) -> str:
-    """Aggressive normalization — strips to [a-z0-9] for exact matching."""
+    """Normalize for matching — keeps meaningful parenthesized content."""
     if not text:
         return ""
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     text = text.lower()
     text = re.sub(r"^the\s+", "", text)
-    text = re.sub(r"[\[\(][^\]\)]*[\]\)]", "", text)
+    text = PAREN_EDITION.sub("", text)
     text = text.replace("&", " and ")
     text = EDITION_SUFFIXES.sub("", text)
     text = re.sub(r"[^a-z0-9]+", "", text)
